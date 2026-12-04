@@ -53,11 +53,89 @@
 
 ## 4. Implementation
 
-### 4.1 Code Snippets
+### 4.1 Project Structure & Hardware Wiring
+#### MCP3008 Connections
+
+| MCP3008 Pin | Raspberry Pi Connection |
+|---|---|
+| VDD | 3.3V |
+| VREF | 3.3V |
+| AGND | GND |
+| DGND | GND |
+| CLK | GPIO11 |
+| DOUT | GPIO9 |
+| DIN | GPIO10 |
+| CS | GPIO8 |
+
+#### Sensor Connections
+
+| Sensor | MCP3008 Channel |
+|---|---|
+| Soil Moisture Sensor | CH0 |
+| Temperature Sensor | CH1 |
+
+#### Actuator Connections
+
+| Component | GPIO Pin |
+|---|---|
+| Water Pump | GPIO26 |
+| Buzzer | GPIO19 |
+| Fan Forward | GPIO23 |
+| Fan Backward | GPIO24 |
+
+#### Project Structure
+The Raspberry Pi application is organized inside `edge/greenhouse/`:
+
+```text
+edge/
+└── greenhouse/
+    ├── __init__.py
+    ├── main.py
+    ├── config.py
+    ├── sensors.py
+    ├── actuators.py
+    ├── decision.py
+    ├── weather.py
+    ├── mqtt_client.py
+    ├── api.py
+    ├── alarms.py
+    └── test_decision.py
 
 ### 4.2 Configuration Notes
+The application uses environment variables stored in:
+
+`/etc/greenhouse/greenhouse.env`
+```env
+API_KEY=your_private_api_key
+MOISTURE_CHANNEL=0
+TEMP_CHANNEL=1
+DRY_VALUE=0.999
+WET_VALUE=0.861
+PUMP_PIN=26
+BUZZER_PIN=19
+FAN_FORWARD_PIN=23
+FAN_BACKWARD_PIN=24
 
 ## 5. Screenshots of working features
+### 5.1 Screenshot 1
+
+![Screenshot 1](Docs/Screenshots/Screenshot%202026-12-04%20173324.png)
+
+### 5.2 Screenshot 2
+
+![Screenshot 2](Docs/Screenshots/Screenshot%202026-12-04%20173423.png)
+
+### 5.3 Screenshot 3
+
+![Screenshot 3](Docs/Screenshots/Screenshot%202026-12-04%20173731.png)
+
+### 5.4 Screenshot 4
+
+![Screenshot 4](Docs/Screenshots/Screenshot%202026-12-04%20174056.png)
+
+### 5.5 Screenshot 5
+
+![Screenshot 5](Docs/Screenshots/Screenshot%202026-12-04%20174616.png)
 
 ## 6. Troubleshooting and known limitations
 
