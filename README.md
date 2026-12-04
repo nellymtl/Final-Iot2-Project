@@ -1,9 +1,12 @@
 # Smart Greenhouse Project
 
 ## 1. Introduction
+The Smart Greenhouse is an automated monitoring and control system designed to maintain suitable growing conditions for plants.
+The system uses a Raspberry Pi to collect soil moisture and temperature measurements. Based on these measurements, it automatically controls a water pump and ventilation fan.
+The project also includes a REST API protected by an API key, configurable environment variables, and a systemd service for automatic startup.
 
 ## 2. Solution Overview
-
+The Raspberry Pi is the main controller. It reads sensor values through the MCP3008 analog-to-digital converter, evaluates the environmental conditions, and controls the pump and fan.
 ### 2.1 Project Architecture 
 ![Project Architecture](Docs/Screenshots/projet.jpg)
 
@@ -62,6 +65,25 @@
 ## 5. Screenshots of working features
 
 ## 6. Troubleshooting and known limitations
-
-## 7. License and Credits
-
+*Sensor readings must be verified against known reference measurements.
+*Soil moisture calibration values are provisional until tested with known dry and wet soil.
+*Temperature readings should be compared against a reliable thermometer.
+*Pump and fan operation must be physically verified.
+*A successful API response confirms that the request was accepted, not necessarily that the physical pump operated correctly.
+*The pump cooldown prevents repeated watering within the configured interval.
+*The pump and fan require appropriate external power and driver circuits.
+## 7. Security 
+API authentication uses the X-API-Key header.
+Private environment variables are stored outside the repository.
+API keys, AWS credentials, and certificates must not be committed.
+Actuators must be connected through appropriate driver circuits.
+## 8. Git Workflow
+The project follows Git Flow.
+main: stable project version.
+develop: integration branch.
+feature/*: individual feature development.
+Feature branches are merged into develop through pull requests reviewed and approved by a teammate.
+Each team member should make meaningful commits documenting their contributions.
+## 9. License and Credits
+This project was developed as part of the Smart Greenhouse academic project.
+All hardware, software, and external services are credited to their respective providers.
