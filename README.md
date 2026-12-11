@@ -8,7 +8,7 @@ The project also includes a REST API protected by an API key, configurable envir
 ## 2. Solution Overview
 The Raspberry Pi is the main controller. It reads sensor values through the MCP3008 analog-to-digital converter, evaluates the environmental conditions, and controls the pump and fan.
 ### 2.1 Project Architecture 
-![Project Architecture](Docs/Screenshots/projet.jpg)
+![Project Architecture](Docs/Screenshots/project.jpg)
 
 ### 2.2 Grafana Dashboard Mockup
 ![Grafana](Docs/Screenshots/20261123_124005.jpg)
@@ -105,6 +105,7 @@ edge/
     ├── api.py
     ├── alarms.py
     └── test_decision.py
+```
 
 ### 4.2 Configuration Notes
 The application uses environment variables stored in:
@@ -120,29 +121,109 @@ PUMP_PIN=26
 BUZZER_PIN=19
 FAN_FORWARD_PIN=23
 FAN_BACKWARD_PIN=24
+```
 
-## 5. Screenshots of working features
-### 5.1 Screenshot 1
+## 5. AWS Cloud Deployment
+
+The per-device AWS stack is defined in [`edge/greenhouse/greenhouse-stack.yaml`](edge/greenhouse/greenhouse-stack.yaml). Deploy it with a unique `DeviceId` (for example, `gh-001`) and a non-default `GrafanaAdminPassword`. The password parameter is marked `NoEcho`. The stack provisions the IoT rules, storage buckets, Glue job and trigger, and Grafana EC2 instance.
+
+### 5.1 Secure MQTT and IoT rules
+
+The edge publisher uses mutual TLS on port `8883` when the endpoint, device certificate, private key, and root CA are configured. Its MQTT client ID is the `DeviceId`. By default, it publishes one telemetry message every five seconds to `greenhouse/<DeviceId>/telemetry`; the message includes sensor readings and the pump/fan decisions.
+
+The device IoT policy grants connect access only for that client ID and publish access only to the device's telemetry and status topics. The Grafana IoT policy is subscribe/receive-only for the `realtime` and `status` topics.
+
+The two enabled IoT rules are:
+
+* `gh_<DeviceId>_raw_to_s3` stores incoming telemetry as JSON, partitioned by year, month, and day:
+
+  ```sql
+  SELECT *,
+    parse_time('yyyy', timestamp()) AS year,
+    parse_time('MM', timestamp()) AS month,
+    parse_time('dd', timestamp()) AS day
+  FROM 'greenhouse/<DeviceId>/telemetry'
+  ```
+
+  The S3 object key is `raw/telemetry/year=<year>/month=<month>/day=<day>/<uuid>.json`.
+
+* `gh_<DeviceId>_realtime` republishes each telemetry message to the `realtime` topic for live consumers:
+
+  ```sql
+  SELECT *
+  FROM 'greenhouse/<DeviceId>/telemetry'
+  ```
+
+### 5.2 S3, Glue, and Athena
+
+The template creates three S3 buckets, each with all four S3 Block Public Access settings enabled:
+
+| Purpose | Bucket name |
+|---|---|
+| Raw telemetry | `<DeviceId>-greenhouse-raw-<account>-<region>` |
+| Curated telemetry | `<DeviceId>-greenhouse-curated-<account>-<region>` |
+| Athena query results | `<DeviceId>-greenhouse-athena-<account>-<region>` |
+
+The Glue job is named `<DeviceId>-telemetry-etl`. It reads raw telemetry from `raw/telemetry/` and writes curated output to `curated/telemetry/`. Its script location is configured as `s3://<curated-bucket>/scripts/etl_telemetry.py`; upload the ETL script there before starting the job. The job can be started on demand from the Glue console. The template also enables a daily `00:00 UTC` Glue trigger when the stack is created.
+
+The Athena console screenshot below shows a successful query against the curated `greenhouse_db.telemetry` table. Example query:
+
+```sql
+SELECT device_id, ts, temperature_c, soil_moisture_pct, event_date
+FROM greenhouse_db.telemetry
+WHERE device_id = 'GH-001'
+ORDER BY ts DESC
+LIMIT 10;
+```
+
+### 5.3 Alarm state logic
+
+`edge/greenhouse/alarms.py` emits alarm events only on state changes: `TEMP_HIGH_RAISED` at or above 27 C and `TEMP_HIGH_CLEARED` at or below 25 C; `SOIL_LOW_RAISED` below 25% moisture and `SOIL_LOW_CLEARED` at or above 30%. This state manager is not currently called by `main.py`, and the CloudFormation template does not create AWS alarms, so these transitions are not yet part of the running cloud deployment.
+
+### 5.4 Grafana
+
+The stack provisions Grafana on EC2 and installs the MQTT and Athena data-source plugins. Use the `GrafanaUrl` stack output to open Grafana and sign in with the configured admin password. The supplied screenshot shows the Greenhouse Telemetry table panel querying the Athena data source.
+
+### 5.5 Cloud deployment screenshots
+
+**Athena query results on curated telemetry**
+
+![Athena query results](Docs/Screenshots/cloud-athena-query.png)
+
+**Glue job run**
+
+![Glue job run](Docs/Screenshots/cloud-glue-run.png)
+
+**S3 buckets**
+
+![S3 buckets](Docs/Screenshots/cloud-s3-buckets.png)
+
+**Grafana telemetry dashboard**
+
+![Grafana telemetry dashboard](Docs/Screenshots/cloud-grafana-dashboard.png)
+
+## 6. Screenshots of working edge features
+### 6.1 Screenshot 1
 
 ![Screenshot 1](Docs/Screenshots/Screenshot%202026-12-04%20173324.png)
 
-### 5.2 Screenshot 2
+### 6.2 Screenshot 2
 
 ![Screenshot 2](Docs/Screenshots/Screenshot%202026-12-04%20173423.png)
 
-### 5.3 Screenshot 3
+### 6.3 Screenshot 3
 
 ![Screenshot 3](Docs/Screenshots/Screenshot%202026-12-04%20173731.png)
 
-### 5.4 Screenshot 4
+### 6.4 Screenshot 4
 
 ![Screenshot 4](Docs/Screenshots/Screenshot%202026-12-04%20174056.png)
 
-### 5.5 Screenshot 5
+### 6.5 Screenshot 5
 
 ![Screenshot 5](Docs/Screenshots/Screenshot%202026-12-04%20174616.png)
 
-## 6. Troubleshooting and known limitations
+## 7. Troubleshooting and known limitations
 *Sensor readings must be verified against known reference measurements.
 *Soil moisture calibration values are provisional until tested with known dry and wet soil.
 *Temperature readings should be compared against a reliable thermometer.
@@ -150,18 +231,19 @@ FAN_BACKWARD_PIN=24
 *A successful API response confirms that the request was accepted, not necessarily that the physical pump operated correctly.
 *The pump cooldown prevents repeated watering within the configured interval.
 *The pump and fan require appropriate external power and driver circuits.
-## 7. Security 
+## 8. Security
 API authentication uses the X-API-Key header.
 Private environment variables are stored outside the repository.
 API keys, AWS credentials, and certificates must not be committed.
 Actuators must be connected through appropriate driver circuits.
-## 8. Git Workflow
+## 9. Git Workflow
 The project follows Git Flow.
 main: stable project version.
 develop: integration branch.
 feature/*: individual feature development.
 Feature branches are merged into develop through pull requests reviewed and approved by a teammate.
-Each team member should make meaningful commits documenting their contributions.
-## 9. License and Credits
+For the D3 delivery, merge a `release/*` branch into `main` and tag the release `D3`.
+Each team member should author at least one merged pull request after D2.
+## 10. License and Credits
 This project was developed as part of the Smart Greenhouse academic project.
 All hardware, software, and external services are credited to their respective providers.

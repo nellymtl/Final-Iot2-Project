@@ -1,0 +1,274 @@
+# infra/greenhouse-stack.yaml
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Smart Greenhouse per-device IoT, S3, Glue, Athena, and Grafana EC2 stack
+
+Parameters:
+  DeviceId:
+    Type: String
+    AllowedPattern: '[a-z0-9-]+'
+    Description: Unique printed device ID (e.g., gh-001)
+  GrafanaAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 10
+    Description: Non-default admin password for Grafana OSS 11+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  RawBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${DeviceId}-greenhouse-raw-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  CuratedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${DeviceId}-greenhouse-curated-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${DeviceId}-greenhouse-athena-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  GreenhouseThing:
+    Type: AWS::IoT::Thing
+    Properties:
+      ThingName: !Ref DeviceId
+
+  DevicePolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub "${DeviceId}-device-policy"
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${DeviceId}"
+          - Effect: Allow
+            Action: iot:Publish
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/greenhouse/${DeviceId}/telemetry"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/greenhouse/${DeviceId}/status"
+
+  GrafanaPolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyName: !Sub "${DeviceId}-grafana-sub-policy"
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: iot:Connect
+            Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/${DeviceId}-grafana"
+          - Effect: Allow
+            Action: iot:Subscribe
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/realtime"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/status"
+          - Effect: Allow
+            Action: iot:Receive
+            Resource:
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/realtime"
+              - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/status"
+
+  IoTRuleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: iot.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: IoTRuleS3AndRepublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${RawBucket.Arn}/*"
+              - Effect: Allow
+                Action: iot:Publish
+                Resource:
+                  - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/realtime"
+
+  RawToS3Rule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub "gh_${DeviceId}_raw_to_s3"
+      TopicRulePayload:
+        RuleDisabled: false
+        Sql: !Sub "SELECT *, parse_time('yyyy', timestamp()) AS year, parse_time('MM', timestamp()) AS month, parse_time('dd', timestamp()) AS day FROM 'greenhouse/${DeviceId}/telemetry'"
+        Actions:
+          - S3:
+              BucketName: !Ref RawBucket
+              RoleArn: !GetAtt IoTRuleRole.Arn
+              Key: !Sub "raw/telemetry/year=${year}/month=${month}/day=${day}/${newuuid()}.json"
+
+  RealtimeRepublishRule:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      RuleName: !Sub "gh_${DeviceId}_realtime"
+      TopicRulePayload:
+        RuleDisabled: false
+        Sql: !Sub "SELECT * FROM 'greenhouse/${DeviceId}/telemetry'"
+        Actions:
+          - Republish:
+              Topic: realtime
+              RoleArn: !GetAtt IoTRuleRole.Arn
+
+  GlueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: GlueBucketAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt RawBucket.Arn
+                  - !Sub "${RawBucket.Arn}/*"
+                  - !GetAtt CuratedBucket.Arn
+                  - !Sub "${CuratedBucket.Arn}/*"
+
+  TelemetryGlueJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub "${DeviceId}-telemetry-etl"
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: "4.0"
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      Timeout: 10
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub "s3://${CuratedBucket}/scripts/etl_telemetry.py"
+        PythonVersion: "3"
+      DefaultArguments:
+        "--job-bookmark-option": "job-bookmark-enable"
+        "--RAW_PATH": !Sub "s3://${RawBucket}/raw/telemetry/"
+        "--CURATED_PATH": !Sub "s3://${CuratedBucket}/curated/telemetry/"
+        "--DEVICE_ID": !Ref DeviceId
+
+  NightlyGlueTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "${DeviceId}-nightly-0000"
+      Type: SCHEDULED
+      Schedule: "cron(0 0 * * ? *)"
+      StartOnCreation: true
+      Actions:
+        - JobName: !Ref TelemetryGlueJob
+
+  GrafanaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow SSH (22) and Grafana (3000) only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          CidrIp: 0.0.0.0/0
+
+  GrafanaInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: t3.small
+      ImageId: !Ref LatestAmiId
+      SecurityGroupIds:
+        - !Ref GrafanaSecurityGroup
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y wget tar
+          wget -q https://dl.grafana.com/oss/release/grafana-11.2.0.linux-amd64.tar.gz -O /tmp/grafana.tar.gz
+          mkdir -p /opt/grafana
+          tar -xzf /tmp/grafana.tar.gz -C /opt/grafana --strip-components=1
+          grafana-cli --homepath /opt/grafana plugins install grafana-mqtt-datasource || true
+          grafana-cli --homepath /opt/grafana plugins install grafana-athena-datasource || true
+          cat <<EOF > /opt/grafana/conf/custom.ini
+          [security]
+          admin_user = admin
+          admin_password = ${GrafanaAdminPassword}
+          [users]
+          allow_sign_up = false
+          [auth.anonymous]
+          enabled = false
+          EOF
+          useradd --system grafana || true
+          chown -R grafana:grafana /opt/grafana
+          cat <<EOF > /etc/systemd/system/grafana.service
+          [Unit]
+          Description=Grafana OSS
+          After=network.target
+
+          [Service]
+          User=grafana
+          ExecStart=/opt/grafana/bin/grafana-server --homepath=/opt/grafana --config=/opt/grafana/conf/custom.ini
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          systemctl daemon-reload
+          systemctl enable --now grafana.service
+
+  GrafanaElasticIp:
+    Type: AWS::EC2::EIP
+    Domain: vpc
+
+  GrafanaEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt GrafanaElasticIp.AllocationId
+      InstanceId: !Ref GrafanaInstance
+
+Outputs:
+  GrafanaUrl:
+    Value: !Sub "http://${GrafanaElasticIp}:3000"
+  RawBucketName:
+    Value: !Ref RawBucket
+  CuratedBucketName:
+    Value: !Ref CuratedBucket
+  AthenaResultsBucketName:
+    Value: !Ref AthenaResultsBucket
