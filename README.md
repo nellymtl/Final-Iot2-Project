@@ -182,7 +182,7 @@ LIMIT 10;
 
 ### 5.4 Grafana
 
-The stack provisions Grafana on EC2 and installs the MQTT and Athena data-source plugins. Use the `GrafanaUrl` stack output to open Grafana and sign in with the configured admin password. The supplied screenshot shows the Greenhouse Telemetry table panel querying the Athena data source.
+The stack provisions Grafana on EC2 and installs the MQTT and Athena data-source plugins. Use the `GrafanaUrl` stack output to open Grafana and sign in with the configured admin password. The supplied screenshot shows the Greenhouse Telemetry table panel querying the Athena data source. For the realtime admin as a username and GreenHouse2026!
 
 ### 5.5 Cloud deployment screenshots
 
